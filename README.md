@@ -23,8 +23,10 @@ sequenceDiagram
     API-->>App: 101 Switching Protocols
     App->>API: subscribe, orderId
     API-->>App: status, version 0
-    App->>API: ping message
-    API-->>App: pong message
+    opt Optional application ping
+        App->>API: ping message
+        API-->>App: pong message
+    end
     Operator->>API: POST /orders/id/advance
     API-->>Operator: 200 Preparing, version 1
     API-->>App: status, version 1
@@ -47,7 +49,7 @@ The message contract uses lowercase type discriminators:
 | Server → client | `{"type":"pong"}` |
 | Server → client | `{"type":"error","orderId":"ORD-9999","message":"Order not found."}` |
 
-The ping/pong messages above are part of the application's JSON protocol. The server also uses WebSocket protocol keepalive frames every 30 seconds with a 15-second pong timeout.
+The optional ping/pong messages above are part of the application's JSON protocol and can be exercised by the smoke test or a WebSocket client. The server also uses WebSocket protocol keepalive frames every 30 seconds with a 15-second pong timeout.
 
 ## Run the demo locally
 
@@ -136,6 +138,34 @@ node scripts/smoke-api.mjs http://localhost:5064 dev
 ### 5. Stop the demo
 
 Press Ctrl+C in the watcher, Expo and backend terminals.
+
+## Video recording
+
+Arrange the mobile simulator, Swagger and backend logs side by side. The documented startup commands use port 5064.
+
+1. Create an order on mobile and show Placed, version 0, with a Connected badge.
+2. Start the Node watcher for the same ID to show the raw subscription snapshot. The backend now has two subscribers to the order.
+3. Advance the order from Swagger and show both the mobile progress bar and the JSON status message updating.
+4. Create a second mobile order and advance only the first. Show that the second card stays unchanged.
+5. Briefly interrupt the mobile connection and restore it. Show Reconnecting, then Connected and the recovered snapshot.
+6. Advance the first order to Delivered. Show its Completed badge, watcher closure and the decrease in active connection count. Finish the second order and show zero active connections in the backend logs.
+
+## Trade-offs
+
+| Benefit or cost | What it means in this demo |
+|---|---|
+| Bidirectional transport | The client can send subscriptions and application ping messages on the same connection that carries server updates. The app defines the JSON contract, validation and error behavior. |
+| Low update latency | A connected subscriber receives each new version when the store publishes it, subject to network and processing latency. |
+| Fewer idle requests | A client tracking one order opens one socket and receives the initial snapshot. It avoids the 30 requests per minute of two-second short polling and the roughly 2.4 idle waits per minute of 25-second long polling. |
+| Connection lifecycle | The app uses one connection per active order, starting at creation and closing at delivery or unmount. The server supports multiple order subscriptions on one socket, which a larger client could use to reduce connection count. |
+| Keepalive | The server sends protocol pings every 30 seconds and waits up to 15 seconds for a pong. These frames maintain idle connections and help detect lost peers. |
+| Reconnection | The client retries with a one-second initial delay and exponential backoff capped at 30 seconds. A new subscription returns the latest snapshot, and the UI ignores older or duplicate versions. Missed intermediate versions are not replayed. |
+| Backpressure | Each connection has a 64-message outgoing queue and a single send loop. The registry disconnects a slow subscriber when its queue fills, keeping order advancement and other connections independent. Incoming messages are limited to 16 KiB. |
+| Scale and state | 1,000 active orders can create roughly 1,000 open connections in this mobile design, with up to 64,000 queued messages across those connections. Scaling across instances would require shared order state and distributed event routing. |
+
+The demo keeps orders and subscriptions in memory, so a backend restart loses both. Automatic reconnection restores transport connectivity; the previous order is unavailable until a new one is created. Watch the active connection count in backend logs to see the cost of held sockets and the effect of cleanup.
+
+See [ADR 001](docs/adr-001-use-websockets.md) for the architecture decision.
 
 ## Infrastructure
 
