@@ -24,6 +24,12 @@ param locationCode string
 @description('Optional tags to add alongside the required workload tags.')
 param additionalTags object = {}
 
+@description('App Service plan SKU. B1 supports Always On for the educational demo.')
+param appServicePlanSkuName string = 'B1'
+
+@description('Linux App Service runtime stack for the backend API.')
+param linuxFxVersion string = 'DOTNETCORE|11.0'
+
 var resourceNamePrefix = '${applicationName}-${environmentName}-${locationCode}'
 var resourceGroupName = 'rg-${resourceNamePrefix}'
 var requiredTags = {
@@ -41,8 +47,37 @@ resource environmentResourceGroup 'Microsoft.Resources/resourceGroups@2025-04-01
   tags: tags
 }
 
+module observability 'modules/observability.bicep' = {
+  name: 'observability'
+  scope: environmentResourceGroup
+  params: {
+    location: location
+    resourceNamePrefix: resourceNamePrefix
+    tags: tags
+  }
+}
+
+module appService 'modules/app-service.bicep' = {
+  name: 'app-service'
+  scope: environmentResourceGroup
+  params: {
+    applicationInsightsConnectionString: observability.outputs.applicationInsightsConnectionString
+    environmentName: environmentName
+    linuxFxVersion: linuxFxVersion
+    location: location
+    resourceNamePrefix: resourceNamePrefix
+    skuName: appServicePlanSkuName
+    tags: tags
+    webAppName: 'app-${resourceNamePrefix}-${uniqueString(subscription().id, environmentName)}'
+  }
+}
+
 output resourceGroupName string = environmentResourceGroup.name
 output resourceGroupId string = environmentResourceGroup.id
 output resourceNamePrefix string = resourceNamePrefix
 output location string = location
 output tags object = tags
+output appServiceName string = appService.outputs.appServiceName
+output appServiceUrl string = appService.outputs.appServiceUrl
+output webSocketUrl string = appService.outputs.webSocketUrl
+output applicationInsightsName string = observability.outputs.applicationInsightsName

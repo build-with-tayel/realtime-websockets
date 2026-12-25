@@ -10,4 +10,20 @@ The mobile app opens a WebSocket for each active order, applies newer versioned 
 
 ## Infrastructure
 
-The Bicep entry point and parameters in `infra/` define separate dev, staging and prod resource groups in East US 2. Automatic Azure deployment is disabled.
+The Bicep entry point and parameters in `infra/` define separate dev, staging and prod environments in East US 2. Each uses a single Linux B1 App Service instance with Always On, WebSockets enabled, HTTPS, health checks, workspace-based Application Insights and 30-day Log Analytics retention. One instance keeps the in-memory order store and socket subscription registry together.
+
+The template exposes the HTTPS API base URL and the WSS endpoint for mobile configuration. The .NET 11 runtime setting is parameterized and its availability must be confirmed in the target region before provisioning. Automatic Azure deployment is disabled.
+
+### Preview staging infrastructure
+
+With an authenticated Azure CLI and the intended subscription selected:
+
+```bash
+az deployment sub what-if --location eastus2 --parameters infra/staging.bicepparam
+```
+
+See [App Service configuration](https://learn.microsoft.com/en-us/azure/app-service/web-sites-configure) and [Bicep what-if](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/deploy-what-if).
+
+## Continuous integration
+
+Pull requests targeting dev, staging and prod validate Conventional Commit titles, descriptions and the promotion path `feature → dev → staging → prod`. Checks include backend formatting, build, tests and NuGet advisories, mobile lint, TypeScript, Expo Doctor, iOS and Android bundles, npm advisories and Bicep compilation. Infrastructure validation also runs on relevant pushes and supports manual dispatch.
