@@ -93,6 +93,19 @@ jobs:
       - name: Test backend
         run: dotnet test apps/backend/OrderTracker.sln --configuration Release --no-build
 
+      - name: Install Node.js for WebSocket smoke test
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Smoke test WebSocket API
+        shell: bash
+        run: |
+          ASPNETCORE_ENVIRONMENT=Development dotnet apps/backend/bin/Release/net11.0/OrderTracker.dll --contentRoot "$GITHUB_WORKSPACE/apps/backend" --urls http://127.0.0.1:5064 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true' EXIT
+          node scripts/smoke-api.mjs http://127.0.0.1:5064 dev
+
       - name: Check NuGet vulnerabilities
         shell: bash
         run: |
