@@ -1,7 +1,9 @@
 using System.Text.Json.Serialization;
+using OrderTracker.Contracts.Health;
 using OrderTracker.Endpoints.Orders;
 using OrderTracker.Endpoints.WebSockets;
 using OrderTracker.Interfaces.Orders;
+using OrderTracker.OpenApi;
 using OrderTracker.Services.Orders;
 using OrderTracker.Services.WebSockets;
 
@@ -10,7 +12,8 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton<IOrderStore, InMemoryOrderStore>();
 builder.Services.AddSingleton<WebSocketSubscriptionRegistry>();
 builder.Services.AddSingleton<WebSocketConnectionHandler>();
-builder.Services.AddOpenApi();
+builder.Services.AddOpenApi(options =>
+    options.AddOperationTransformer<ResponseExampleTransformer>());
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
@@ -32,12 +35,12 @@ app.UseWebSockets(new WebSocketOptions
     KeepAliveTimeout = TimeSpan.FromSeconds(15)
 });
 
-app.MapGet("/health", () => TypedResults.Ok(new { status = "Healthy" }))
+app.MapGet("/health", () => TypedResults.Ok(new HealthResponse("Healthy")))
     .WithName("GetHealth")
     .WithSummary("Check API health")
     .WithDescription("Returns a small response when the API is ready to accept requests.")
     .WithTags("Health")
-    .Produces(StatusCodes.Status200OK);
+    .Produces<HealthResponse>(StatusCodes.Status200OK);
 
 app.MapCreateOrderEndpoint();
 app.MapGetOrderEndpoint();
