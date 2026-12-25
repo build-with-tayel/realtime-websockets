@@ -1,10 +1,11 @@
 using System.Globalization;
 using OrderTracker.Interfaces.Orders;
 using OrderTracker.Models.Orders;
+using OrderTracker.Services.WebSockets;
 
 namespace OrderTracker.Services.Orders;
 
-public sealed class InMemoryOrderStore : IOrderStore
+public sealed class InMemoryOrderStore(WebSocketSubscriptionRegistry registry) : IOrderStore
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, Order> _orders = new();
@@ -21,6 +22,7 @@ public sealed class InMemoryOrderStore : IOrderStore
                 0);
 
             _orders.Add(order.Id, order);
+            registry.Publish(order);
             return order;
         }
     }
@@ -57,6 +59,8 @@ public sealed class InMemoryOrderStore : IOrderStore
             };
 
             _orders[id] = order;
+            // Queue updates in version order while the store lock is held.
+            registry.Publish(order);
             return true;
         }
     }
