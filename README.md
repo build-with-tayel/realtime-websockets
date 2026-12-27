@@ -2,11 +2,26 @@
 
 This educational demo tracks an order through `Placed → Preparing → OnTheWay → Delivered` using WebSockets.
 
-A WebSocket connection remains open and lets the client subscribe to orders and receive server updates over the same bidirectional channel. Order creation and advancement use ordinary HTTP endpoints.
+WebSockets (`ws://` or encrypted `wss://`) provide a persistent full-duplex connection. In this demo the client establishes a WebSocket over TCP through an HTTP/1.1 upgrade handshake. Once the handshake completes, either side can send messages at any time using WebSocket frames.
+
+The client subscribes to orders and receives server updates on the same bidirectional channel. Order creation and advancement use ordinary HTTP endpoints.
 
 This is the fourth implementation in the series. It uses the same .NET 11 order domain and Expo mobile client so the communication techniques can be compared directly.
 
 The mobile app opens a WebSocket for each active order, applies newer versioned snapshots, and reconnects after interruptions with a capped delay. It closes the connection when the order is delivered or the card unmounts.
+
+## Real-time series
+
+Follow the same order-tracking demo across eight techniques.
+
+- [01 · Short polling](https://github.com/build-with-tayel/realtime-short-polling/blob/dev/README.md)
+- [02 · Long polling](https://github.com/build-with-tayel/realtime-long-polling/blob/dev/README.md)
+- [03 · Server-Sent Events](https://github.com/build-with-tayel/realtime-sse/blob/dev/README.md)
+- **04 · WebSockets (current)**
+- [05 · SignalR](https://github.com/build-with-tayel/realtime-signalr/blob/dev/README.md)
+- [06 · Azure Web PubSub](https://github.com/build-with-tayel/realtime-managed-pubsub/blob/dev/README.md)
+- [07 · gRPC streaming](https://github.com/build-with-tayel/realtime-gRPC/blob/dev/README.md)
+- [08 · WebTransport](https://github.com/build-with-tayel/realtime-web-transport/blob/dev/README.md)
 
 ## How WebSockets work
 
@@ -152,18 +167,54 @@ Arrange the mobile simulator, Swagger and backend logs side by side. The documen
 
 ## Trade-offs
 
-| Benefit or cost | What it means in this demo |
-|---|---|
-| Bidirectional transport | The client can send subscriptions and application ping messages on the same connection that carries server updates. The app defines the JSON contract, validation and error behavior. |
-| Low update latency | A connected subscriber receives each new version when the store publishes it, subject to network and processing latency. |
-| Fewer idle requests | A client tracking one order opens one socket and receives the initial snapshot. It avoids the 30 requests per minute of two-second short polling and the roughly 2.4 idle waits per minute of 25-second long polling. |
-| Connection lifecycle | The app uses one connection per active order, starting at creation and closing at delivery or unmount. The server supports multiple order subscriptions on one socket, which a larger client could use to reduce connection count. |
-| Keepalive | The server sends protocol pings every 30 seconds and waits up to 15 seconds for a pong. These frames maintain idle connections and help detect lost peers. |
-| Reconnection | The client retries with a one-second initial delay and exponential backoff capped at 30 seconds. A new subscription returns the latest snapshot, and the UI ignores older or duplicate versions. Missed intermediate versions are not replayed. |
-| Backpressure | Each connection has a 64-message outgoing queue and a single send loop. The registry disconnects a slow subscriber when its queue fills, keeping order advancement and other connections independent. Incoming messages are limited to 16 KiB. |
-| Scale and state | 1,000 active orders can create roughly 1,000 open connections in this mobile design, with up to 64,000 queued messages across those connections. Scaling across instances would require shared order state and distributed event routing. |
+### Pros
 
-The demo keeps orders and subscriptions in memory, so a backend restart loses both. Automatic reconnection restores transport connectivity; the previous order is unavailable until a new one is created. Watch the active connection count in backend logs to see the cost of held sockets and the effect of cleanup.
+| Advantage | What it means |
+|---|---|
+| Bidirectional, low-latency messaging | Both peers can send messages independently over the open connection. The demo sends subscriptions, application pings and versioned order updates without a separate HTTP request per message. |
+| Low per-message overhead | After the handshake, WebSocket frames have compact headers. Each small unfragmented server frame with a payload of up to 125 bytes has a two-byte base header; a client frame also includes a four-byte masking key. Larger payloads, fragmentation, TCP and TLS add overhead. |
+| Native text and binary support | WebSockets can carry UTF-8 JSON, plain text or binary payloads such as Protobuf, audio chunks and game state. The demo uses JSON text messages. |
+| Suitable for frequent updates | A persistent socket amortizes connection and HTTP request processing across many messages. It can efficiently carry frequent small updates; actual throughput and CPU usage depend on the application, payload sizes and network conditions. |
+
+References: [WebSocket protocol (RFC 6455)](https://www.rfc-editor.org/rfc/rfc6455.html) and [MDN WebSocket API](https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API).
+
+### Cons
+
+| Disadvantage | What it means |
+|---|---|
+| Stateful connections and horizontal scaling | Each socket remains attached to a server instance. Multiple instances need shared application state and cross-instance event routing, for example through a Redis backplane or messaging broker. Affinity can help preserve connection routing when required by the hosting setup. |
+| Application-managed reconnection and recovery | The native WebSocket API provides connection events and protocol control frames. Automatic reconnection, subscription restoration, event versions and replay are application responsibilities. A reconnect should recover the latest state or resume a durable event history. |
+| Infrastructure and idle timeouts | Proxies, load balancers and some hosting environments restrict persistent connections or WebSocket upgrades. Long-lived connections require a supported hosting path, keepalive handling and compatible timeout settings. |
+| HTTP tooling and authentication | HTTP caching and ordinary per-request middleware apply to the opening HTTP request; subsequent application messages need their own validation and authorization. Browser WebSocket constructors have no arbitrary-header option, so authentication may use a secure cookie, short-lived connection credential or an application-level exchange. |
+| Backpressure and resource limits | Slow clients can accumulate messages and consume memory. The standard browser WebSocket API lacks automatic receive-side backpressure. The application needs bounded queues, message size limits and a slow-subscriber policy. |
+
+The demo supports multiple subscriptions on the server side, while the mobile app opens one socket per active order. Each connection has a single send loop and a bounded 64-message outgoing queue. A full queue causes slow-subscriber disconnection, and incoming messages are limited to 16 KiB.
+
+The server sends protocol keepalive pings every 30 seconds with a 15-second pong timeout. The mobile client uses exponential reconnect backoff starting at one second and capped at 30 seconds. Resubscribing returns the current snapshot, and the app ignores older or duplicate versions. Durable replay would require a persistent event history.
+
+### Idle traffic versus connection resources
+
+Compare the configured short-polling, long-polling, SSE and WebSocket demos for unchanged active orders. These are illustrative estimates excluding setup, update traffic, reconnects and keepalive frames.
+
+| Metric | Short polling (2 seconds) | Long polling (25 seconds) | SSE | WebSockets |
+|---|---:|---:|---:|---:|
+| Recurring HTTP requests per minute per unchanged order | 30 | About 2.4 | 0 while connected | 0 while connected |
+| Recurring HTTP requests per second for 1,000 active orders | 500 | About 40 | 0 while connected | 0 while connected |
+| Persistent resources for 1,000 active orders | Ordinary brief requests | About 1,000 held requests | About 1,000 logical streams | About 1,000 sockets in this mobile design |
+| Update delivery | Next poll | Pending wait completes | Server event | Bidirectional message |
+
+The WebSocket keepalive remains active during idle periods. At the configured interval, an idle socket can exchange about two protocol ping/pong pairs per minute. With 1,000 active sockets and a 64-message queue capacity, the server can hold up to 64,000 queued messages across those connections.
+
+The demo keeps orders and subscriptions in memory. Restarting the backend clears order state; horizontal scaling requires shared state and distributed event routing. Watch the active connection count in backend logs to observe held connections and cleanup.
+
+### When to use WebSockets
+
+- Chat and messaging applications.
+- Multiplayer games that exchange frequent, reliable messages.
+- Collaborative document editing and whiteboards.
+- Interactive trading terminals and other applications with frequent two-way updates.
+
+For a simple one-way server-to-client feed, [Server-Sent Events](https://github.com/build-with-tayel/realtime-sse/blob/dev/README.md) can offer a simpler event-stream model. For .NET applications needing hub methods, groups and managed reconnect behavior, consider [SignalR](https://github.com/build-with-tayel/realtime-signalr/blob/dev/README.md).
 
 See [ADR 001](docs/adr-001-use-websockets.md) for the architecture decision.
 
